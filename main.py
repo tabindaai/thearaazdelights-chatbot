@@ -24,6 +24,9 @@ from agent.chatbot import chatbot_agent
 from agent.memory import memory_manager
 from services.oauth_store import oauth_store
 
+import time
+from fastapi import Request
+
 # Configure structured logging
 logging.basicConfig(
     level=logging.INFO,
@@ -49,6 +52,26 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def measure_latency(request: Request, call_next):
+    start_time = time.perf_counter()
+
+    response = await call_next(request)
+
+    end_time = time.perf_counter()
+    latency = (end_time - start_time) * 1000
+
+    print(
+        f"Endpoint: {request.url.path} | "
+        f"Method: {request.method} | "
+        f"Status: {response.status_code} | "
+        f"Latency: {latency:.2f} ms"
+    )
+
+    response.headers["X-Process-Time"] = f"{latency:.2f} ms"
+
+    return response
 
 @app.get("/health", status_code=status.HTTP_200_OK)
 async def health_check():

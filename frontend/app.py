@@ -333,7 +333,7 @@ if prompt := st.chat_input("Type your message here..."):
 
     # Process with FastAPI backend with spinner
     with st.chat_message("assistant", avatar="🍽️"):
-        with st.spinner("Aria is checking details..."):
+        with st.spinner("Typing..."):
             backend_result = send_message_to_backend(prompt)
             reply = backend_result.get("response", "No response received.")
             st.markdown(reply)

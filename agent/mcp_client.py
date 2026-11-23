@@ -13,6 +13,7 @@ import asyncio
 import atexit
 import json
 import logging
+import time as _time
 import os
 import socket
 import threading
@@ -272,7 +273,10 @@ class MCPClient:
                     "Make sure 'python mcp_server.py' is running on port 8001."
                 )
 
+        _t0 = _time.perf_counter()
         result = await session.call_tool(tool_name, arguments=arguments)
+        _t_mcp_ms = (_time.perf_counter() - _t0) * 1000
+        logger.info(f"[PERF] MCP async call '{tool_name}' latency={_t_mcp_ms:.1f}ms")
 
         if result.isError:
             error_details = "\n".join(
@@ -323,12 +327,17 @@ class MCPClient:
                 f"Restaurant MCP session is not available at {RESTAURANT_MCP_SERVER_URL}."
             )
 
+        _t0 = _time.perf_counter()
+
         future = asyncio.run_coroutine_threadsafe(
             self._call_tool_async(tool_name, arguments),
             self.loop,
         )
 
-        return future.result(timeout=5)
+        result = future.result(timeout=5)
+        _t_total_ms = (_time.perf_counter() - _t0) * 1000
+        logger.info(f"[PERF] MCP sync call '{tool_name}' total={_t_total_ms:.1f}ms (includes thread dispatch)")
+        return result
 
     # -------------------------------------------------------------------------
     # Convenience methods for Google Calendar operations

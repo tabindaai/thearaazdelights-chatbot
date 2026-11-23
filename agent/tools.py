@@ -9,6 +9,10 @@ and synchronizes session state and memory.
 """
 
 from typing import Optional, Dict, Any
+import time as _time
+import logging
+
+_tools_logger = logging.getLogger("agent.tools")
 
 from agent.memory import SessionMemory, ConversationState
 from agent.guardrails import Guardrails
@@ -213,6 +217,7 @@ class AgentTools:
         # 4. Communicate with restaurant backend (MCP with direct backend fallback).
         try:
             if mcp_result is None:
+                _t0 = _time.perf_counter()
                 mcp_result = call_mcp_tool(
                     "check_table_availability",
                     {
@@ -221,6 +226,7 @@ class AgentTools:
                         "guest_count": guest_count,
                     },
                 )
+                _tools_logger.info(f"[PERF] tool check_table_availability MCP={(_time.perf_counter()-_t0)*1000:.1f}ms")
 
             api_result = AvailabilityResponse.model_validate(mcp_result)
             if not api_result.available and any(
@@ -236,6 +242,7 @@ class AgentTools:
         except Exception as exc:
             # Fallback to direct restaurant API client (e.g. mock or db in tests/offline)
             try:
+                _t0 = _time.perf_counter()
                 api_result = restaurant_api.check_availability(
                     AvailabilityRequest(
                         restaurant_id=draft.restaurant_id,
@@ -244,6 +251,7 @@ class AgentTools:
                         guest_count=guest_count,
                     )
                 )
+                _tools_logger.info(f"[PERF] tool check_table_availability FALLBACK={(_time.perf_counter()-_t0)*1000:.1f}ms")
             except Exception as fallback_exc:
                 draft.hold_token = None
                 self.session.set_state(ConversationState.COLLECTING_DETAILS)
@@ -401,11 +409,13 @@ class AgentTools:
             )
 
             try:
+                _t0 = _time.perf_counter()
                 mcp_data = call_mcp_tool(
                     "create_reservation",
                     req.model_dump(exclude_none=True),
                 )
                 result = ReservationResponse.model_validate(mcp_data)
+                _tools_logger.info(f"[PERF] tool create_reservation MCP={(_time.perf_counter()-_t0)*1000:.1f}ms")
                 # If MCP returned failed with an error message, try direct fallback
                 if result.status != "confirmed" and any(
                     marker in (result.message or "").lower()
@@ -604,6 +614,7 @@ class AgentTools:
             }
 
         try:
+            _t0 = _time.perf_counter()
             result = call_mcp_tool(
                 "create_calendar_event",
                 {
@@ -618,6 +629,7 @@ class AgentTools:
                     "seating_preference": draft.seating_preference or "any",
                 },
             )
+            _tools_logger.info(f"[PERF] tool save_to_google_calendar MCP={(_time.perf_counter()-_t0)*1000:.1f}ms")
 
             if result.get("success"):
                 session.last_confirmed_calendar_event_id = result.get("event_id")
@@ -710,10 +722,12 @@ class AgentTools:
 
         profile_data = None
         try:
+            _t0 = _time.perf_counter()
             mcp_res = call_mcp_tool(
                 "get_customer_profile",
                 {"email": search_email, "phone": search_phone},
             )
+            _tools_logger.info(f"[PERF] tool get_customer_profile MCP={(_time.perf_counter()-_t0)*1000:.1f}ms")
             if isinstance(mcp_res, dict) and mcp_res.get("found"):
                 profile_data = mcp_res.get("profile")
         except Exception:

@@ -41,7 +41,7 @@ logger = logging.getLogger(__name__)
 _SCOPES = ["https://www.googleapis.com/auth/calendar.events"]
 _RESTAURANT_ADDRESS = "The Araaz Delights, 123 Fine Dining Avenue"
 _EVENT_TITLE = "Restaurant Reservation - Araaz Delights"
-_REMINDER_MINUTES = 3
+_REMINDER_MINUTES = 180
 _EVENT_DURATION_HOURS = 2
 
 
@@ -291,7 +291,7 @@ class CalendarService:
         Create a Google Calendar event for a confirmed restaurant reservation.
 
         The event is added to the authenticated user's primary calendar with a
-        3-hour (180-minute) popup reminder.
+        3-hour (-minute) popup reminder.
 
         Args:
             session_id:       Unique identifier for the user session.
@@ -403,7 +403,7 @@ class CalendarService:
         Update an existing Google Calendar reservation event with new details.
 
         Only the fields supplied in *reservation_data* are applied; the event
-        title and 180-minute reminder are always preserved.
+        title and -minute reminder are always preserved.
 
         Args:
             session_id:       Unique identifier for the user session.

@@ -14,6 +14,7 @@ import re
 import asyncio
 import logging
 from typing import Dict, Any, Tuple, Optional
+import time as _time
 from dotenv import load_dotenv
 from agent.mcp_client import call_mcp_tool
 
@@ -56,11 +57,16 @@ class RestaurantChatbotAgent:
         Returns:
             (reply_text, current_state, reservation_id_if_confirmed)
         """
+        _t_total_start = _time.perf_counter()
+
         # 1. Input Guardrail: Validate message length, whitespace, and injection
+        _t0 = _time.perf_counter()
         is_valid, error_msg, sanitized_text = Guardrails.validate_user_input(user_message)
         session = memory_manager.get_or_create(session_id)
+        _t_guardrails = (_time.perf_counter() - _t0) * 1000
 
         if not is_valid:
+            logger.info(f"[PERF] session='{session_id}' path=INVALID guardrails={_t_guardrails:.1f}ms total={(_time.perf_counter() - _t_total_start)*1000:.1f}ms")
             return error_msg, session.state.value, session.last_confirmed_reservation_id
 
         # Fast greeting response for pure greetings without booking details (< 5ms response time)
@@ -78,6 +84,7 @@ class RestaurantChatbotAgent:
             )
             session.add_user_message(sanitized_text)
             session.add_model_message(greeting_reply)
+            logger.info(f"[PERF] session='{session_id}' path=GREETING guardrails={_t_guardrails:.1f}ms total={(_time.perf_counter() - _t_total_start)*1000:.1f}ms")
             return greeting_reply, session.state.value, session.last_confirmed_reservation_id
        
         
@@ -92,15 +99,46 @@ class RestaurantChatbotAgent:
             message = sanitized_text.lower().strip()
             normalized = message.rstrip("!.,? ")
 
-            # Farewell / closing messages after confirmation → warm goodbye (deterministic, no LLM)
+            # Farewell / closing messages after confirmation → warm, varied goodbye (deterministic, no LLM)
             if Guardrails.is_closing_message(sanitized_text):
                 guest_name = session.draft.customer_name or "there"
-                farewell_reply = (
-                    f"Thank you, {guest_name}! We look forward to welcoming you at The Araaz Delights. "
-                    "Have a wonderful day! 😊"
-                )
+                
+                # Check previous bot message to avoid repetitive replies
+                last_bot_text = ""
+                for m in reversed(session.history):
+                    if m.get("role") == "model" and m.get("parts"):
+                        last_bot_text = m["parts"][0].get("text", "").lower()
+                        break
+
+                is_gratitude = any(w in normalized for w in ("thank", "thanks", "thx", "ty", "appreciate"))
+                is_take_care = any(w in normalized for w in ("take care", "you too", "see you", "bye", "goodbye"))
+
+                if is_take_care:
+                    farewell_reply = (
+                        f"Thank you, {guest_name}! You take care as well, and we look forward to welcoming you soon at The Araaz Delights! 😊"
+                    )
+                elif is_gratitude:
+                    # Provide natural variation if the user repeatedly says thanks
+                    if "you're very welcome" in last_bot_text or "it is our absolute pleasure" in last_bot_text:
+                        farewell_reply = (
+                            f"We can't wait to host you, {guest_name}! Have a wonderful day ahead! 🍽️✨"
+                        )
+                    elif "look forward to welcoming you" in last_bot_text:
+                        farewell_reply = (
+                            f"You're very welcome, {guest_name}! It's our absolute pleasure. See you soon! 😊"
+                        )
+                    else:
+                        farewell_reply = (
+                            f"You're very welcome, {guest_name}! We look forward to welcoming you at The Araaz Delights. Have a wonderful day! 😊"
+                        )
+                else:
+                    farewell_reply = (
+                        f"All set, {guest_name}! We look forward to seeing you at The Araaz Delights. Have a great day ahead! 😊"
+                    )
+
                 session.add_user_message(sanitized_text)
                 session.add_model_message(farewell_reply)
+                logger.info(f"[PERF] session='{session_id}' path=CLOSING guardrails={_t_guardrails:.1f}ms total={(_time.perf_counter() - _t_total_start)*1000:.1f}ms")
                 return farewell_reply, session.state.value, session.last_confirmed_reservation_id
 
             # Show existing booking details only for explicit status requests
@@ -126,6 +164,7 @@ class RestaurantChatbotAgent:
                 )
                 session.add_user_message(sanitized_text)
                 session.add_model_message(already_booked_reply)
+                logger.info(f"[PERF] session='{session_id}' path=STATUS guardrails={_t_guardrails:.1f}ms total={(_time.perf_counter() - _t_total_start)*1000:.1f}ms")
                 return already_booked_reply, session.state.value, session.last_confirmed_reservation_id
 
 
@@ -192,6 +231,7 @@ class RestaurantChatbotAgent:
                 )
                 session.add_user_message(sanitized_text)
                 session.add_model_message(confirmation_reply)
+                logger.info(f"[PERF] session='{session_id}' path=CONFIRM_DETERMINISTIC guardrails={_t_guardrails:.1f}ms total={(_time.perf_counter() - _t_total_start)*1000:.1f}ms")
                 return confirmation_reply, session.state.value, res_id
             else:
                 fail_msg = booking_result.get("message") or booking_result.get("error") or "Unknown error"
@@ -201,6 +241,7 @@ class RestaurantChatbotAgent:
                 )
                 session.add_user_message(sanitized_text)
                 session.add_model_message(error_reply)
+                logger.info(f"[PERF] session='{session_id}' path=CONFIRM_FAILED guardrails={_t_guardrails:.1f}ms total={(_time.perf_counter() - _t_total_start)*1000:.1f}ms")
                 return error_reply, session.state.value, None
 
         
@@ -444,7 +485,9 @@ class RestaurantChatbotAgent:
             )
 
         # 5. Build Dynamic System Prompt with current runtime state
+        _t_prompt_start = _time.perf_counter()
         system_instruction = build_system_prompt(session)
+        _t_prompt_ms = (_time.perf_counter() - _t_prompt_start) * 1000
 
         # 6. Execute Gemini Generation with Tool Calling Loop
         try:
@@ -492,6 +535,8 @@ class RestaurantChatbotAgent:
 
             response = None
             last_exc = None
+            _t_gemini_start = _time.perf_counter()
+            _gemini_model_used = None
 
             for model_name in candidate_models:
                 for attempt in range(2):
@@ -502,6 +547,7 @@ class RestaurantChatbotAgent:
                             config=config,
                         )
                         if response:
+                            _gemini_model_used = model_name
                             break
                     except Exception as err:
                         last_exc = err
@@ -518,6 +564,8 @@ class RestaurantChatbotAgent:
                         break
                 if response:
                     break
+
+            _t_gemini_ms = (_time.perf_counter() - _t_gemini_start) * 1000
 
             if not response:
                 raise last_exc or RuntimeError("All Gemini model candidates failed to respond.")
@@ -548,6 +596,17 @@ class RestaurantChatbotAgent:
             # 8. Record model reply in session history
             session.add_model_message(sanitized_reply)
 
+            _t_total_ms = (_time.perf_counter() - _t_total_start) * 1000
+            logger.info(
+                f"[PERF] session='{session_id}' path=GEMINI "
+                f"model={_gemini_model_used} "
+                f"guardrails={_t_guardrails:.1f}ms "
+                f"prompt={_t_prompt_ms:.1f}ms "
+                f"gemini={_t_gemini_ms:.1f}ms "
+                f"history_msgs={len(contents)} "
+                f"total={_t_total_ms:.1f}ms"
+            )
+
             return (
                 sanitized_reply,
                 session.state.value,
@@ -555,7 +614,8 @@ class RestaurantChatbotAgent:
             )
 
         except Exception as exc:
-            logger.error(f"Error during Gemini processing: {exc}", exc_info=True)
+            _t_total_ms = (_time.perf_counter() - _t_total_start) * 1000
+            logger.error(f"Error during Gemini processing: {exc} [total={_t_total_ms:.1f}ms]", exc_info=True)
             fallback = "I apologize, but I encountered a temporary issue processing your request. Could you please rephrase or try again?"
             session.add_model_message(fallback)
             return fallback, session.state.value, session.last_confirmed_reservation_id
