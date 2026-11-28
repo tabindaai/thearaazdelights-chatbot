@@ -21,6 +21,7 @@ oauth_tokens.db
 
 # Logs and OS files
 *.log
+mock_crm_customers.json
 .DS_Store
 Thumbs.db
 

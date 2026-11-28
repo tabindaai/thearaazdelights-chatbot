@@ -185,24 +185,24 @@ async def google_oauth_callback(
     """
     frontend_base = os.getenv("FRONTEND_URL")
     if not frontend_base:
-        scheme = request.headers.get("x-forwarded-proto", request.url.scheme)
+        scheme = request.headers.get("x-forwarded-proto", request.url.scheme or "https")
         host = request.headers.get("x-forwarded-host", request.url.netloc)
         frontend_base = f"{scheme}://{host}"
 
-    if error:
-        logger.warning(f"Google OAuth authorization returned error: {error}")
-        return RedirectResponse(url=f"{frontend_base}?oauth_error=cancelled")
-
-    if not state or not code:
-        logger.warning("Missing state or code in OAuth callback.")
-        return RedirectResponse(url=f"{frontend_base}?oauth_error=invalid_request")
-
-    session_id = _oauth_states.pop(state, None)
-    if not session_id:
-        logger.warning(f"OAuth callback state '{state}' not found or expired.")
-        return RedirectResponse(url=f"{frontend_base}?oauth_error=invalid_state")
-
     try:
+        if error:
+            logger.warning(f"Google OAuth authorization returned error: {error}")
+            return RedirectResponse(url=f"{frontend_base}?oauth_error=cancelled")
+
+        if not state or not code:
+            logger.warning("Missing state or code in OAuth callback.")
+            return RedirectResponse(url=f"{frontend_base}?oauth_error=invalid_request")
+
+        session_id = _oauth_states.pop(state, None)
+        if not session_id:
+            logger.warning(f"OAuth callback state '{state}' not found or expired.")
+            return RedirectResponse(url=f"{frontend_base}?oauth_error=invalid_state")
+
         from services.calendar_service import calendar_service
         result = calendar_service.exchange_code(session_id=session_id, code=code, state=state)
 
@@ -227,10 +227,10 @@ async def google_oauth_callback(
         else:
             err_msg = result.get("error", "Token exchange failed")
             logger.error(f"Token exchange failed for session '{session_id}': {err_msg}")
-            return RedirectResponse(url=f"{frontend_base}?oauth_error=exchange_failed&oauth_detail={quote_plus(err_msg)}")
+            return RedirectResponse(url=f"{frontend_base}?oauth_error=exchange_failed&oauth_detail={quote_plus(str(err_msg))}")
 
     except Exception as exc:
-        logger.error(f"Unexpected error in OAuth callback for session '{session_id}': {exc}", exc_info=True)
+        logger.error(f"Unexpected error in OAuth callback: {exc}", exc_info=True)
         return RedirectResponse(url=f"{frontend_base}?oauth_error=internal_error&oauth_detail={quote_plus(str(exc))}")
 
 
