@@ -210,7 +210,11 @@ class RestaurantChatbotAgent:
                 else:
                     fastapi_host = os.getenv("FASTAPI_HOST", "127.0.0.1")
                     fastapi_port = os.getenv("FASTAPI_PORT", "8000")
-                    auth_url = f"http://{fastapi_host}:{fastapi_port}/auth/google?session_id={session_id}"
+                    if "onrender.com" in fastapi_host or fastapi_host.startswith("http"):
+                        base = fastapi_host if fastapi_host.startswith("http") else f"https://{fastapi_host}"
+                        auth_url = f"{base}/auth/google?session_id={session_id}"
+                    else:
+                        auth_url = f"http://{fastapi_host}:{fastapi_port}/auth/google?session_id={session_id}"
                     calendar_line = (
                         f"💡 **Google Calendar Reminder:** [🔗 Connect Google Calendar]({auth_url}) "
                         f"to automatically sync your reservation with a 3-hour reminder.\n"

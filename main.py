@@ -174,15 +174,20 @@ async def initiate_google_oauth(session_id: str):
 
 @app.get("/auth/callback")
 async def google_oauth_callback(
+    request: Request,
     code: Optional[str] = None,
     state: Optional[str] = None,
     error: Optional[str] = None,
 ):
     """
     Google OAuth 2.0 callback endpoint.
-    Exchanges code for tokens, records the authorized email, and redirects back to Streamlit.
+    Exchanges code for tokens, records the authorized email, and redirects back to the frontend.
     """
-    frontend_base = "http://localhost:8000"
+    frontend_base = os.getenv("FRONTEND_URL")
+    if not frontend_base:
+        scheme = request.headers.get("x-forwarded-proto", request.url.scheme)
+        host = request.headers.get("x-forwarded-host", request.url.netloc)
+        frontend_base = f"{scheme}://{host}"
 
     if error:
         logger.warning(f"Google OAuth authorization returned error: {error}")
