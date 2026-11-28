@@ -17,7 +17,8 @@ from urllib.parse import quote_plus
 from typing import Optional
 from fastapi import FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from schemas.chat import ChatRequest, ChatResponse
 from agent.chatbot import chatbot_agent
@@ -181,7 +182,7 @@ async def google_oauth_callback(
     Google OAuth 2.0 callback endpoint.
     Exchanges code for tokens, records the authorized email, and redirects back to Streamlit.
     """
-    frontend_base = "http://localhost:8501"
+    frontend_base = "http://localhost:8000"
 
     if error:
         logger.warning(f"Google OAuth authorization returned error: {error}")
@@ -266,6 +267,17 @@ async def disconnect_calendar(session_id: str):
         "session_id": session_id,
         "message": "Google Calendar disconnected successfully."
     }
+
+
+# ----------------------------------------------------------------------------
+# Serve the redesigned restaurant website frontend
+# ----------------------------------------------------------------------------
+@app.get("/", response_class=FileResponse)
+async def serve_frontend():
+    """Serve the main restaurant website."""
+    return FileResponse("frontend/static/index.html")
+
+app.mount("/static", StaticFiles(directory="frontend/static"), name="static")
 
 
 if __name__ == "__main__":
