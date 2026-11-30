@@ -8,13 +8,14 @@ Exposes REST endpoints:
 - GET  /session/{session_id}: Inspect current session draft and state
 """
 
-from dotenv import load_dotenv
-load_dotenv()
-
+import os
+import time
 import logging
 import secrets
 from urllib.parse import quote_plus
 from typing import Optional
+from dotenv import load_dotenv
+load_dotenv()
 from fastapi import FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse, FileResponse, JSONResponse
@@ -25,7 +26,6 @@ from agent.chatbot import chatbot_agent
 from agent.memory import memory_manager
 from services.oauth_store import oauth_store
 
-import time
 from fastapi import Request
 
 # Configure structured logging
