@@ -25,6 +25,9 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+# Allow OAuth2 to function behind cloud reverse proxies (e.g. Render, Nginx)
+os.environ["OAUTHLIB_INSECURE_TRANSPORT"] = "1"
+
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
 from googleapiclient.discovery import build
@@ -45,13 +48,32 @@ _REMINDER_MINUTES = 180
 _EVENT_DURATION_HOURS = 2
 
 
+def _get_redirect_uri() -> str:
+    """
+    Resolve the canonical OAuth redirect URI.
+    Automatically detects Render cloud domain so OAuth works without fragile manual configuration.
+    """
+    host = os.getenv("FASTAPI_HOST", "").strip()
+    render_url = os.getenv("RENDER_EXTERNAL_URL", "").strip()
+    configured = os.getenv("GOOGLE_REDIRECT_URI", "").strip()
+
+    if "onrender.com" in host or render_url:
+        base = render_url or (host if host.startswith("http") else f"https://{host}")
+        return f"{base.rstrip('/')}/auth/callback"
+
+    if configured:
+        return configured
+
+    return "http://localhost:8000/auth/callback"
+
+
 def _get_client_config() -> dict:
     """Build the OAuth2 client config dict from environment variables."""
     return {
         "web": {
             "client_id": os.getenv("GOOGLE_CLIENT_ID", ""),
             "client_secret": os.getenv("GOOGLE_CLIENT_SECRET", ""),
-            "redirect_uris": [os.getenv("GOOGLE_REDIRECT_URI", "")],
+            "redirect_uris": [_get_redirect_uri()],
             "auth_uri": "https://accounts.google.com/o/oauth2/auth",
             "token_uri": "https://oauth2.googleapis.com/token",
         }
@@ -106,10 +128,11 @@ class CalendarService:
             vars are missing.
         """
         try:
+            redirect_uri = _get_redirect_uri()
             flow = Flow.from_client_config(
                 _get_client_config(),
                 scopes=_SCOPES,
-                redirect_uri=os.getenv("GOOGLE_REDIRECT_URI", ""),
+                redirect_uri=redirect_uri,
                 autogenerate_code_verifier=False,
             )
             auth_url, _ = flow.authorization_url(
@@ -118,8 +141,10 @@ class CalendarService:
                 state=state,
                 prompt="consent",
             )
-            if getattr(flow, "code_verifier", None):
-                self._verifiers[state] = flow.code_verifier
+            verifier = getattr(flow, "code_verifier", None)
+            if verifier:
+                self._verifiers[state] = verifier
+            oauth_store.save_state(state=state, session_id=session_id, code_verifier=verifier)
             return auth_url
         except Exception as exc:
             logger.error("build_auth_url failed for session %s: %s", session_id, exc)
@@ -144,14 +169,21 @@ class CalendarService:
             ``{"success": False, "error": "<message>"}`` on failure.
         """
         try:
+            redirect_uri = _get_redirect_uri()
             flow = Flow.from_client_config(
                 _get_client_config(),
                 scopes=_SCOPES,
-                redirect_uri=os.getenv("GOOGLE_REDIRECT_URI", ""),
+                redirect_uri=redirect_uri,
                 state=state,
                 autogenerate_code_verifier=False,
             )
+            # Check in-memory verifier first, then persistent store
             verifier = self._verifiers.pop(state, None)
+            if not verifier:
+                stored = oauth_store.pop_state(state)
+                if stored:
+                    verifier = stored.get("code_verifier") or None
+
             if verifier:
                 flow.code_verifier = verifier
                 flow.fetch_token(code=code, code_verifier=verifier)

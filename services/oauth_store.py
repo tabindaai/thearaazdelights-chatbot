@@ -41,7 +41,13 @@ class OAuthStore:
             google_email  TEXT,
             created_at    TEXT,
             updated_at    TEXT
-        )
+        );
+        CREATE TABLE IF NOT EXISTS oauth_states (
+            state         TEXT PRIMARY KEY,
+            session_id    TEXT,
+            code_verifier TEXT,
+            created_at    TEXT
+        );
     """
 
     def __init__(self, db_path: str = _DB_PATH) -> None:
@@ -67,11 +73,11 @@ class OAuthStore:
         return conn
 
     def _init_db(self) -> None:
-        """Create the oauth_tokens table if it does not already exist."""
+        """Create the oauth tables if they do not already exist."""
         with self._lock:
             conn = self._connect()
             try:
-                conn.execute(self._CREATE_TABLE_SQL)
+                conn.executescript(self._CREATE_TABLE_SQL)
                 conn.commit()
             finally:
                 conn.close()
@@ -233,6 +239,38 @@ class OAuthStore:
         if tokens is None:
             return None
         return tokens.get("google_email")
+
+    def save_state(self, state: str, session_id: str, code_verifier: str | None = None) -> None:
+        """Persist an OAuth CSRF state parameter associated with a session."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO oauth_states (state, session_id, code_verifier, created_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (state, session_id, code_verifier or "", self._now_iso()),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def pop_state(self, state: str) -> dict | None:
+        """Retrieve and delete an OAuth state record (one-time use)."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.execute("SELECT session_id, code_verifier FROM oauth_states WHERE state = ?", (state,))
+                row = cur.fetchone()
+                if row is None:
+                    return None
+                result = dict(row)
+                conn.execute("DELETE FROM oauth_states WHERE state = ?", (state,))
+                conn.commit()
+                return result
+            finally:
+                conn.close()
 
 
 # ---------------------------------------------------------------------------

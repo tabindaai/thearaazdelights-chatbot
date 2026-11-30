@@ -208,11 +208,15 @@ class RestaurantChatbotAgent:
                         logger.warning(f"Calendar sync exception: {cal_err}")
                         calendar_line = "📅 **Google Calendar:** Could not save calendar event at this time.\n"
                 else:
-                    fastapi_host = os.getenv("FASTAPI_HOST", "127.0.0.1")
+                    render_url = os.getenv("RENDER_EXTERNAL_URL", "").strip()
+                    fastapi_host = os.getenv("FASTAPI_HOST", "127.0.0.1").strip()
                     fastapi_port = os.getenv("FASTAPI_PORT", "8000")
-                    if "onrender.com" in fastapi_host or fastapi_host.startswith("http"):
-                        base = fastapi_host if fastapi_host.startswith("http") else f"https://{fastapi_host}"
+                    if render_url:
+                        base = render_url.rstrip("/")
                         auth_url = f"{base}/auth/google?session_id={session_id}"
+                    elif "onrender.com" in fastapi_host or fastapi_host.startswith("http"):
+                        base = fastapi_host if fastapi_host.startswith("http") else f"https://{fastapi_host}"
+                        auth_url = f"{base.rstrip('/')}/auth/google?session_id={session_id}"
                     else:
                         auth_url = f"http://{fastapi_host}:{fastapi_port}/auth/google?session_id={session_id}"
                     calendar_line = (

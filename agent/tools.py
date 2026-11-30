@@ -613,21 +613,22 @@ class AgentTools:
                 "message": "No confirmed reservation found to save.",
             }
 
+        res_data = {
+            "customer_name": draft.customer_name or "Guest",
+            "customer_email": draft.customer_email or "",
+            "reservation_date": draft.reservation_date or "",
+            "reservation_time": draft.reservation_time or "",
+            "guest_count": draft.guest_count or 1,
+            "reservation_id": session.last_confirmed_reservation_id,
+            "special_requests": draft.special_requests or "",
+            "seating_preference": draft.seating_preference or "any",
+        }
+
         try:
             _t0 = _time.perf_counter()
             result = call_mcp_tool(
                 "create_calendar_event",
-                {
-                    "session_id": session.session_id,
-                    "customer_name": draft.customer_name or "Guest",
-                    "customer_email": draft.customer_email or "",
-                    "reservation_date": draft.reservation_date or "",
-                    "reservation_time": draft.reservation_time or "",
-                    "guest_count": draft.guest_count or 1,
-                    "reservation_id": session.last_confirmed_reservation_id,
-                    "special_requests": draft.special_requests or "",
-                    "seating_preference": draft.seating_preference or "any",
-                },
+                {"session_id": session.session_id, **res_data},
             )
             _tools_logger.info(f"[PERF] tool save_to_google_calendar MCP={(_time.perf_counter()-_t0)*1000:.1f}ms")
 
@@ -640,16 +641,41 @@ class AgentTools:
                     "message": "Reservation saved to Google Calendar with a 3-hour reminder.",
                 }
 
+            # Direct fallback if Calendar MCP server is offline (e.g. single-container cloud deploy)
+            from services.calendar_service import calendar_service
+            direct = calendar_service.create_reservation_event(session.session_id, res_data)
+            if direct.get("success"):
+                session.last_confirmed_calendar_event_id = direct.get("event_id")
+                return {
+                    "success": True,
+                    "event_id": direct.get("event_id"),
+                    "event_link": direct.get("event_link"),
+                    "message": "Reservation saved to Google Calendar with a 3-hour reminder.",
+                }
+
             return {
                 "success": False,
-                "message": result.get("error", "Could not save calendar event."),
+                "message": direct.get("error") or result.get("error", "Could not save calendar event."),
                 "calendar_unavailable": result.get("calendar_unavailable", False),
             }
 
         except Exception as exc:
+            try:
+                from services.calendar_service import calendar_service
+                direct = calendar_service.create_reservation_event(session.session_id, res_data)
+                if direct.get("success"):
+                    session.last_confirmed_calendar_event_id = direct.get("event_id")
+                    return {
+                        "success": True,
+                        "event_id": direct.get("event_id"),
+                        "event_link": direct.get("event_link"),
+                        "message": "Reservation saved to Google Calendar with a 3-hour reminder.",
+                    }
+            except Exception:
+                pass
             return {
                 "success": False,
-                "message": f"Calendar MCP execution failed: {str(exc)}",
+                "message": f"Calendar sync failed: {str(exc)}",
                 "calendar_unavailable": True,
             }
 
@@ -667,22 +693,30 @@ class AgentTools:
         if not event_id or not self.session.google_calendar_authorized:
             return {"success": False, "message": "No active calendar event to update."}
 
+        update_args = {
+            "session_id": self.session.session_id,
+            "event_id": event_id,
+            "reservation_date": reservation_date or "",
+            "reservation_time": reservation_time or "",
+            "guest_count": guest_count or 0,
+            "seating_preference": seating_preference or "",
+            "special_requests": special_requests or "",
+        }
+
         try:
-            result = call_mcp_tool(
-                "update_calendar_event",
-                {
-                    "session_id": self.session.session_id,
-                    "event_id": event_id,
-                    "reservation_date": reservation_date or "",
-                    "reservation_time": reservation_time or "",
-                    "guest_count": guest_count or 0,
-                    "seating_preference": seating_preference or "",
-                    "special_requests": special_requests or "",
-                },
-            )
-            return result
+            result = call_mcp_tool("update_calendar_event", update_args)
+            if result.get("success"):
+                return result
+
+            # Direct fallback
+            from services.calendar_service import calendar_service
+            return calendar_service.update_reservation_event(self.session.session_id, event_id, update_args)
         except Exception as exc:
-            return {"success": False, "error": str(exc)}
+            try:
+                from services.calendar_service import calendar_service
+                return calendar_service.update_reservation_event(self.session.session_id, event_id, update_args)
+            except Exception as direct_exc:
+                return {"success": False, "error": str(direct_exc)}
 
     def sync_calendar_on_cancel(self) -> Dict[str, Any]:
         """Synchronize reservation cancellation with the customer's Google Calendar."""
@@ -700,9 +734,23 @@ class AgentTools:
             )
             if result.get("success"):
                 self.session.last_confirmed_calendar_event_id = None
-            return result
+                return result
+
+            # Direct fallback
+            from services.calendar_service import calendar_service
+            direct = calendar_service.delete_reservation_event(self.session.session_id, event_id)
+            if direct.get("success"):
+                self.session.last_confirmed_calendar_event_id = None
+            return direct
         except Exception as exc:
-            return {"success": False, "error": str(exc)}
+            try:
+                from services.calendar_service import calendar_service
+                direct = calendar_service.delete_reservation_event(self.session.session_id, event_id)
+                if direct.get("success"):
+                    self.session.last_confirmed_calendar_event_id = None
+                return direct
+            except Exception as direct_exc:
+                return {"success": False, "error": str(direct_exc)}
 
     def get_customer_profile(
         self,

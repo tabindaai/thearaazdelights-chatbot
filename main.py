@@ -17,7 +17,7 @@ from urllib.parse import quote_plus
 from typing import Optional
 from fastapi import FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse, FileResponse
+from fastapi.responses import RedirectResponse, FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from schemas.chat import ChatRequest, ChatResponse
@@ -143,6 +143,40 @@ async def get_session_info(session_id: str):
     }
 
 
+def get_frontend_base(request: Request) -> str:
+    """
+    Resolve the canonical public frontend base URL.
+    Prefers Render public URL environment variable, then incoming Host header.
+    Guarantees no internal container IP/port leaks in redirect URLs.
+    """
+    if os.getenv("FRONTEND_URL"):
+        return os.getenv("FRONTEND_URL").rstrip("/")
+    if os.getenv("RENDER_EXTERNAL_URL"):
+        return os.getenv("RENDER_EXTERNAL_URL").rstrip("/")
+
+    fastapi_host = os.getenv("FASTAPI_HOST", "").strip()
+    if "onrender.com" in fastapi_host:
+        base = fastapi_host if fastapi_host.startswith("http") else f"https://{fastapi_host}"
+        return base.rstrip("/")
+
+    host = request.headers.get("host") or request.headers.get("x-forwarded-host") or request.url.netloc
+    scheme = request.headers.get("x-forwarded-proto") or request.url.scheme or "https"
+    return f"{scheme}://{host}".rstrip("/")
+
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    """Catch-all exception handler to ensure client never receives an unhandled 500 error."""
+    logger.error(f"Global unhandled exception on {request.method} {request.url.path}: {exc}", exc_info=True)
+    if request.url.path.startswith("/auth/"):
+        frontend_base = get_frontend_base(request)
+        return RedirectResponse(url=f"{frontend_base}?oauth_error=server_error&oauth_detail={quote_plus(str(exc))}")
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "An internal server error occurred.", "error": str(exc)},
+    )
+
+
 # ============================================================================
 # Google Calendar OAuth 2.0 Endpoints
 # ============================================================================
@@ -158,6 +192,7 @@ async def initiate_google_oauth(session_id: str):
 
     state = secrets.token_urlsafe(16)
     _oauth_states[state] = session_id
+    oauth_store.save_state(state=state, session_id=session_id)
 
     try:
         from services.calendar_service import calendar_service
@@ -165,7 +200,7 @@ async def initiate_google_oauth(session_id: str):
         logger.info(f"OAuth flow initiated for session '{session_id}' (state: {state[:8]}...)")
         return RedirectResponse(url=auth_url)
     except Exception as exc:
-        logger.error(f"Failed to generate OAuth URL for session '{session_id}': {exc}")
+        logger.error(f"Failed to generate OAuth URL for session '{session_id}': {exc}", exc_info=True)
         raise HTTPException(
             status_code=500,
             detail=f"Google OAuth configuration error: {str(exc)}. Please verify GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET."
@@ -183,11 +218,7 @@ async def google_oauth_callback(
     Google OAuth 2.0 callback endpoint.
     Exchanges code for tokens, records the authorized email, and redirects back to the frontend.
     """
-    frontend_base = os.getenv("FRONTEND_URL")
-    if not frontend_base:
-        scheme = request.headers.get("x-forwarded-proto", request.url.scheme or "https")
-        host = request.headers.get("x-forwarded-host", request.url.netloc)
-        frontend_base = f"{scheme}://{host}"
+    frontend_base = get_frontend_base(request)
 
     try:
         if error:
@@ -198,7 +229,13 @@ async def google_oauth_callback(
             logger.warning("Missing state or code in OAuth callback.")
             return RedirectResponse(url=f"{frontend_base}?oauth_error=invalid_request")
 
+        # Check memory first, then persistent store
         session_id = _oauth_states.pop(state, None)
+        if not session_id:
+            stored_state = oauth_store.pop_state(state)
+            if stored_state:
+                session_id = stored_state.get("session_id")
+
         if not session_id:
             logger.warning(f"OAuth callback state '{state}' not found or expired.")
             return RedirectResponse(url=f"{frontend_base}?oauth_error=invalid_state")
